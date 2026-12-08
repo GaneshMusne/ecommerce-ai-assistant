@@ -4,6 +4,8 @@ from threading import Lock
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
+from langgraph.checkpoint.postgres import PostgresSaver
+
 import numpy as np
 from pydantic import BaseModel, Field
 from typing import Dict, Any, Annotated, List
@@ -11,17 +13,9 @@ from typing import Dict, Any, Annotated, List
 from qdrant_client import QdrantClient
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 
-# from apps.api.src.api.agents.agents import RAGUsedContext, ToolCall, agent_node, intent_router_node
-# from apps.api.src.api.agents.tools import get_formatted_item_context
-# from apps.api.src.api.agents.utils.utils import get_tool_descriptions
-
 from api.agents.agents import RAGUsedContext, ToolCall, agent_node, intent_router_node
 from api.agents.tools import get_formatted_item_context
 from api.agents.utils.utils import get_tool_descriptions
-
-# from api.agents.agents import RAGUsedContext, ToolCall, agent_node, intent_router_node
-# from api.agents.tools import get_formatted_item_context
-# from api.agents.utils.utils import get_tool_descriptions
 
 COLLECTION_NAME = "Amazon-items-collection-01-hybrid-search"
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
@@ -95,26 +89,37 @@ workflow.add_conditional_edges(
 
 workflow.add_edge("tool_node", "agent_node")
 
-graph = workflow.compile()
+# graph = workflow.compile()
 
 
-def run_agent(question: str) -> dict:
+def run_agent(question: str, thread_id:str) -> dict:
 
-    intial_state = {
+    state = {
         "messages": [{"role": "user", "content": question}],
         "iteration": 0,
         "available_tools": tool_descriptions
     }
+    config = {
+        "configurable": {
+            "thread_id": thread_id
+        }
+    }
 
-    result = graph.invoke(intial_state)
+    with PostgresSaver.from_conn_string(
+        "postgresql://langgraph_user:langgraph_password@postgres:5432/langgraph_db"
+    ) as checkpointer:
+
+        graph = workflow.compile(checkpointer=checkpointer)
+
+        result = graph.invoke(state, config)
 
     return result
 
-def agent_wrapper(question):
+def agent_wrapper(question, thread_id):
 
     qdrant_client = QdrantClient(url="http://qdrant:6333")
 
-    result = run_agent(question)
+    result = run_agent(question, thread_id=thread_id)
 
     used_context = []
     dummy_vector = np.zeros(384)

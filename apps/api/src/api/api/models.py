@@ -4,6 +4,7 @@ from typing import Optional
 
 class RAGRequest(BaseModel):
     query: str = Field(..., description="The query to be used in RAG pip line")
+    thread_id: str = Field(..., description=" The thread ID")
 
 class RAGResponse(BaseModel):
     request_id : str = Field(..., description="The request id")

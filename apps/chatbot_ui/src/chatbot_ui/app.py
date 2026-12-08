@@ -3,6 +3,7 @@ import re
 import streamlit as st
 import requests
 from chatbot_ui.core.config import config
+import uuid
 
 
 st.set_page_config(
@@ -10,6 +11,13 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
+
+def get_session_id():
+    if "session_id" not in st.session_state:
+        st.session_state.session_id = str(uuid.uuid4())
+    return st.session_state.session_id
+
+thread_id:str = get_session_id()
 
 def api_call(method, url, **kwargs):
 
@@ -59,7 +67,7 @@ if "used_context" not in st.session_state:
     st.session_state.used_context = []
 
 if prompt := st.chat_input("Hello! How can I assist you today?"):
-    st.session_state.messages.append({"role": "user", "content": prompt})
+    st.session_state.messages.append({"role": "user", "content": prompt, "thread_id": thread_id})
     with st.chat_message("user"):
         st.markdown(prompt)
 
@@ -67,7 +75,10 @@ if prompt := st.chat_input("Hello! How can I assist you today?"):
         success, response_data = api_call(
             "post",
             f"{config.API_URL.rstrip('/')}/rag/",
-            json={"query": prompt},
+            json={
+                "query": prompt,
+                "thread_id": thread_id,
+            },
             timeout=120,
         )
         if success:

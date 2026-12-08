@@ -22,7 +22,7 @@ def rag(
     payload: RAGRequest
 ) -> RAGResponse:
 
-    response = agent_wrapper(payload.query)
+    response = agent_wrapper(payload.query, payload.thread_id)
 
     return RAGResponse(
         request_id=request.state.request_id,
