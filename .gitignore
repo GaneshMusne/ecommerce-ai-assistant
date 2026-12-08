@@ -212,5 +212,6 @@ data
 # macOS metadata
 .DS_Store
 
-# Local Qdrant storage
+# Local storage
 /qdrant_data/
+/postgres_data/
