@@ -15,7 +15,7 @@ def format_ai_message(response):
             tool_calls.append({
                 "id": f"call_{i}",
                 "name": tc.name,
-                "args": tc.arguments
+                "args": tc.arguments.model_dump()
             })
 
         ai_message = AIMessage(

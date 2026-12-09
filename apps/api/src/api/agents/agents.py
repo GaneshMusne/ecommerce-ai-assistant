@@ -10,6 +10,9 @@ from typing import Dict, Any, Annotated, List
 from api.agents.utils.prompt_management import prompt_template_config
 from api.agents.utils.utils import format_ai_message
 
+import os
+GEMINI_MODEL = os.getenv("GEMINI_MODEL_KEY", "google/gemini-3.5-flash-lite")
+
 ### QA Agent Models
 class AppendArgs(BaseModel):
     query: str = Field(
@@ -89,7 +92,7 @@ def agent_node(state) -> dict:
             conversation.append(msg)
 
     client = instructor.from_provider(
-        "google/gemini-3.5-flash-lite",
+        GEMINI_MODEL,
         mode=instructor.Mode.TOOLS
     )
 
@@ -150,7 +153,7 @@ def intent_router_node(state) -> dict:
             conversation.append(msg)
     
     client = instructor.from_provider(
-        "google/gemini-3.5-flash-lite",
+        GEMINI_MODEL,
         mode=instructor.Mode.TOOLS
     )
 
