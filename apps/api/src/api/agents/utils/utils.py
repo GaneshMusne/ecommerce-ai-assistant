@@ -157,7 +157,8 @@ def get_tool_descriptions(function_list):
     """Extract tool descriptions from the function list"""
     descriptions = []
 
-    for function in function_list:
+    for tool in function_list:
+        function = getattr(tool, "func", tool)
         function_string = inspect.getsource(function)
         result = parse_function_definition(function_string)
 

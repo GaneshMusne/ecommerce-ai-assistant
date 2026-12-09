@@ -21,6 +21,10 @@ class AppendArgs(BaseModel):
     top_k: int = Field(
         description="The number of context chunks to retrieve, works best with 5 or more"
     )
+    item_list: list[str] | None = Field(
+        default=None,
+        description="Product IDs returned by get_formatted_item_context; required for review searches.",
+    )
 
 class ToolCall(BaseModel):
     name: str

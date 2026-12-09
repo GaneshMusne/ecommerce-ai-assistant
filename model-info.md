@@ -5,4 +5,4 @@
 4. "google/gemini-3.6-flash" | RPM - 5 | RPD - 20
 5. "google/gemini-4-hydrogen" | RPM - 5 | RPD - 20
 6. "google/gemini-3-flash" | RPM - 5 | RPD - 20
-7. "google/gemini-2.5-flash-lite" | RPM - 5 | RPD - 20
+7. "google/gemini-2.5-flash-lite" | RPM - 5 | RPD - 20 -> No longer available
