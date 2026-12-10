@@ -26,6 +26,8 @@ build-backend = "uv_build"
 members = [
     "apps/api",
     "apps/chatbot_ui",
+    "apps/items_mcp_server",
+    "apps/reviews_mcp_server",
 ]
 
 [tool.uv.sources]
@@ -39,7 +41,10 @@ explicit = true
 [dependency-groups]
 dev = [
     "cohere>=7.3.1",
+    "fastmcp>=2.0.0,<4.0.0",
     "langchain-community<0.4.2",
+    "langchain-mcp-adapters>=0.1.0",
+    "langchain-google-genai>=4.4.0",
     "langgraph>=1.2.14",
     "langgraph-checkpoint-postgres>=3.2.1",
     "langsmith>=0.14.4",
