@@ -1,7 +1,7 @@
 from operator import add
 
 from jinja2 import Template
-from langsmith import traceable
+from langsmith import get_current_run_tree, traceable
 from langchain_core.messages import AIMessage, ToolMessage, HumanMessage
 import instructor
 from pydantic import BaseModel, Field
@@ -168,8 +168,20 @@ def intent_router_node(state) -> dict:
         ],
         response_model=IntentRouterResponse
     )
+
+    current_run = get_current_run_tree()
+    if current_run:
+        current_run.metadata["usage_metadata"] = {
+            "input_tokens": raw_response.usage_metadata.prompt_token_count,
+            "output_tokens": raw_response.usage_metadata.candidates_token_count,
+            "total_tokens": raw_response.usage_metadata.total_token_count,
+        }
+        trace_id = str(getattr(current_run, "trace_id", current_run.id))
+    else:
+        trace_id = ""
     
     return {
         "question_relevant": response.question_relevant,
-        "answer": response.answer
+        "answer": response.answer,
+        "trace_id": trace_id
     }

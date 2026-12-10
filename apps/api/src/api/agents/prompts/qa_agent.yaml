@@ -34,3 +34,4 @@ prompts:
     - In references, include every chunk that contributed to your answer with the chunk id and product name.
     - Refer to retrieved data as "available products", never as "context".
     - Try answering queries that are not precise, if specific names or brands are missing apply broad searches.
+    - Don't show user internal record id's like parent_asin
