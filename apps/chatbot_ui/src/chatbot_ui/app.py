@@ -1,3 +1,4 @@
+import json
 import re
 
 import streamlit as st
@@ -55,6 +56,38 @@ def api_call(method, url, **kwargs):
         _show_error_popup(f"An unexpected error occurred: {str(e)}")
         return False, {"message": str(e)}
 
+def api_call_stream(method, url, **kwargs):
+
+    def _show_error_popup(message):
+        """Show error message as a popup in the top-right corner."""
+        st.session_state["error_popup"] = {
+            "visible": True,
+            "message": message,
+        }
+
+    try:
+        response = getattr(requests, method)(url, **kwargs)
+
+        if not response.ok:
+            try:
+                response_data = response.json()
+            except requests.exceptions.JSONDecodeError:
+                response_data = None
+            detail = response_data.get("detail", response_data.get("message")) if isinstance(response_data, dict) else None
+            return False, {"message": str(detail or f"API request failed (HTTP {response.status_code})")}
+
+        return response.iter_lines()
+
+    except requests.exceptions.ConnectionError:
+        _show_error_popup("Connection error. Please check your network connection.")
+        return False, {"message": "Connection error"}
+    except requests.exceptions.Timeout:
+        _show_error_popup("The request timed out. Please try again later.")
+        return False, {"message": "Request timeout"}
+    except Exception as e:
+        _show_error_popup(f"An unexpected error occurred: {str(e)}")
+        return False, {"message": str(e)}
+
 def submit_feedback(feedback_type=None, feedback_text=""):
     """Submit feedback to the API endpoint"""
 
@@ -98,22 +131,69 @@ if "feedback_submission_status" not in st.session_state:
 
 if prompt := st.chat_input("Hello! How can I assist you today?"):
     st.session_state.messages.append({"role": "user", "content": prompt, "thread_id": thread_id})
-    success, response_data = api_call(
-        "post",
-        f"{config.API_URL.rstrip('/')}/rag/",
-        json={
-            "query": prompt,
-            "thread_id": thread_id,
-        },
-        timeout=120,
-    )
-    if success:
-        answer = response_data["message"]
-        st.session_state.used_context = response_data["used_context"]
-        st.session_state.messages.append({"role": "assistant", "content": answer})
-        st.session_state.trace_id = response_data["trace_id"]
-    else:
-        st.session_state.messages.append({"role": "assistant", "content": response_data["message"]})
+    with st.chat_message("user"):
+        st.markdown(prompt)
+
+    with st.chat_message("assistant"):
+        status_placeholder = st.empty()
+        message_placeholder = st.empty()
+        stream = api_call_stream(
+            "post",
+            f"{config.API_URL.rstrip('/')}/rag/",
+            json={"query": prompt, "thread_id": thread_id},
+            stream=True,
+            headers={"Accept": "text/event-stream"},
+            timeout=120,
+        )
+
+        if isinstance(stream, tuple):
+            _, error_data = stream
+            answer = error_data.get("message", "Unable to get a response from the assistant.")
+            st.session_state.messages.append({"role": "assistant", "content": answer})
+            status_placeholder.empty()
+            message_placeholder.markdown(answer)
+        else:
+            answer = None
+            try:
+                for line in stream:
+                    if not line:
+                        continue
+                    line_text = line.decode("utf-8", errors="replace") if isinstance(line, bytes) else line
+                    if not line_text.startswith("data: "):
+                        continue
+
+                    data = line_text[6:].strip()
+                    try:
+                        output = json.loads(data)
+                    except json.JSONDecodeError:
+                        status_placeholder.markdown(f"*{data}*")
+                        continue
+
+                    if output.get("type") == "final_answer":
+                        result = output.get("data", {})
+                        answer = result.get("answer")
+                        if not isinstance(answer, str):
+                            answer = "The assistant returned an invalid response. Please try again."
+                        st.session_state.used_context = result.get("used_context", [])
+                        st.session_state.messages.append({"role": "assistant", "content": answer})
+                        st.session_state.trace_id = result.get("trace_id")
+                        st.session_state.latest_feedback = None
+                        st.session_state.show_feedback_box = False
+                        st.session_state.feedback_submission_status = None
+                        message_placeholder.markdown(answer)
+                        break
+            except requests.exceptions.RequestException as error:
+                answer = f"The response stream was interrupted: {error}"
+                st.session_state.messages.append({"role": "assistant", "content": answer})
+                message_placeholder.markdown(answer)
+
+            status_placeholder.empty()
+            if answer is None:
+                answer = "The response stream ended before the assistant returned an answer. Please try again."
+                st.session_state.messages.append({"role": "assistant", "content": answer})
+                message_placeholder.markdown(answer)
+
+    st.rerun()
 
 
 with st.sidebar:

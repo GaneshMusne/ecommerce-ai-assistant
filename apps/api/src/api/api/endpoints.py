@@ -1,9 +1,10 @@
 from qdrant_client import QdrantClient
 
 from api.api.models import FeedbackRequest, FeedbackResponse, RAGRequest, RAGResponse, RAGUsedContext
-from api.agents.graph import agent_wrapper
+from api.agents.graph import agent_stream_wrapper, agent_wrapper
 from api.api.processors.submit_feedback import submit_feedback
 from fastapi import Request, APIRouter
+from fastapi.responses import StreamingResponse
 
 import logging
 
@@ -19,18 +20,14 @@ feedback_router = APIRouter()
 
 
 @rag_router.post("/")
-def rag(
+def chat(
     request: Request,
     payload: RAGRequest
-) -> RAGResponse:
+) -> StreamingResponse:
 
-    response = agent_wrapper(payload.query, payload.thread_id)
-
-    return RAGResponse(
-        request_id=request.state.request_id,
-        message=response["answer"],
-        used_context=[RAGUsedContext(**item) for item in response["used_context"]],
-        trace_id=response["trace_id"]
+    return StreamingResponse(
+        agent_stream_wrapper(payload.query, payload.thread_id),
+        media_type="text/event-stream"
     )
 
 @feedback_router.post("/")
