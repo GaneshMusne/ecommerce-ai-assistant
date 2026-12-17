@@ -1,0 +1,20 @@
+[project]
+name = "items-mcp-server"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "ganesh.musne", email = "musaneganesh444@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "fastmcp>=2.0.0,<4.0.0",
+    "pydantic>=2.13.5",
+    "pydantic-settings>=2.15.0",
+    "qdrant-client>=1.19.1",
+    "sentence-transformers>=6.1.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"
