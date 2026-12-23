@@ -128,7 +128,7 @@ def retrieve_prefiltered_reviews_data(query, item_list, k=5):
                     must=[
                         FieldCondition(
                             key="parent_asin",
-                            match=MatchValue(
+                            match=MatchAny(
                                 any=item_list
                             )
                         )
