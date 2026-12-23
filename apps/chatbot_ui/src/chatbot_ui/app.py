@@ -109,12 +109,49 @@ def submit_feedback(feedback_type=None, feedback_text=""):
     status, response = api_call("post", f"{config.API_URL}/submit_feedback", json=feedback_data)
     return status, response
 
+def fetch_shopping_cart(user_id: str, cart_id: str):
+    """Fetch current shopping cart items from the API."""
+    try:
+        response = requests.get(
+            f"{config.API_URL.rstrip('/')}/cart/{user_id}/{cart_id}",
+            timeout=30,
+        )
+        if response.ok:
+            data = response.json()
+            return data.get("items", [])
+    except Exception:
+        pass
+    return st.session_state.get("shopping_cart", [])
+
+
+def remove_cart_item(user_id: str, cart_id: str, product_id: str):
+    """Remove an item from the shopping cart via the API."""
+    try:
+        response = requests.delete(
+            f"{config.API_URL.rstrip('/')}/cart/{user_id}/{cart_id}/{product_id}",
+            timeout=30,
+        )
+        return response.ok
+    except Exception:
+        return False
+
+
+def _clean_image_url(image_url: str | None) -> str | None:
+    if not image_url:
+        return None
+    markdown_link = re.fullmatch(r"\[[^\]]+\]\((https?://[^)]+)\)", image_url)
+    return markdown_link.group(1) if markdown_link else image_url
+
+
 if "messages" not in st.session_state:
     st.session_state.messages = [{"role": "assistant", "content": "Hello! How can I assist you today?"}]
 
 
 if "used_context" not in st.session_state:
     st.session_state.used_context = []
+
+if "shopping_cart" not in st.session_state:
+    st.session_state.shopping_cart = []
 
 if "trace_id" not in st.session_state:
     st.session_state.trace_id = None
@@ -140,7 +177,12 @@ if prompt := st.chat_input("Hello! How can I assist you today?"):
         stream = api_call_stream(
             "post",
             f"{config.API_URL.rstrip('/')}/rag/",
-            json={"query": prompt, "thread_id": thread_id},
+            json={
+                "query": prompt,
+                "thread_id": thread_id,
+                "user_id": thread_id,
+                "cart_id": thread_id,
+            },
             stream=True,
             headers={"Accept": "text/event-stream"},
             timeout=120,
@@ -175,6 +217,8 @@ if prompt := st.chat_input("Hello! How can I assist you today?"):
                         if not isinstance(answer, str):
                             answer = "The assistant returned an invalid response. Please try again."
                         st.session_state.used_context = result.get("used_context", [])
+                        if "shopping_cart" in result:
+                            st.session_state.shopping_cart = result.get("shopping_cart", [])
                         st.session_state.messages.append({"role": "assistant", "content": answer})
                         st.session_state.trace_id = result.get("trace_id")
                         st.session_state.latest_feedback = None
@@ -197,23 +241,56 @@ if prompt := st.chat_input("Hello! How can I assist you today?"):
 
 
 with st.sidebar:
-    suggestions_tab, = st.tabs(["🔍 Suggestions"])
+    cart_count = sum(item.get("quantity", 0) for item in st.session_state.shopping_cart)
+    cart_label = f"🛒 Shopping Cart ({cart_count})" if cart_count else "🛒 Shopping Cart"
+    suggestions_tab, cart_tab = st.tabs(["🔍 Suggestions", cart_label])
 
     with suggestions_tab:
         if st.session_state.used_context:
             for item in st.session_state.used_context:
                 st.caption(item.get("description", "No description"))
-                image_url = item.get("image_url")
+                image_url = _clean_image_url(item.get("image_url"))
                 if image_url:
-                    markdown_link = re.fullmatch(r"\[[^\]]+\]\((https?://[^)]+)\)", image_url)
-                    if markdown_link:
-                        image_url = markdown_link.group(1)
                     st.image(image_url, width=250)
                 price = item.get("price")
                 st.caption(f"Price: {price} USD" if price is not None else "Price unavailable")
                 st.divider()
         else:
             st.info("No suggestions yet")
+
+    with cart_tab:
+        if st.button("Refresh Cart", key="refresh_cart_btn"):
+            st.session_state.shopping_cart = fetch_shopping_cart(thread_id, thread_id)
+            st.rerun()
+
+        if st.session_state.shopping_cart:
+            total = 0.0
+            for item in st.session_state.shopping_cart:
+                product_id = item.get("product_id", "Unknown")
+                quantity = item.get("quantity", 0)
+                price = item.get("price")
+                currency = item.get("currency", "USD")
+                line_total = item.get("total_price")
+                if line_total is not None:
+                    total += float(line_total)
+
+                st.markdown(f"**{product_id}**")
+                image_url = _clean_image_url(item.get("image_url"))
+                if image_url:
+                    st.image(image_url, width=180)
+                price_str = f"{float(price):.2f} {currency}" if price is not None else "N/A"
+                total_str = f"{float(line_total):.2f} {currency}" if line_total is not None else "N/A"
+                st.caption(f"Qty: {quantity} · Unit: {price_str} · Total: {total_str}")
+                if st.button("Remove", key=f"remove_cart_{product_id}"):
+                    if remove_cart_item(thread_id, thread_id, product_id):
+                        st.session_state.shopping_cart = fetch_shopping_cart(thread_id, thread_id)
+                        st.rerun()
+                    else:
+                        st.error("Failed to remove item.")
+                st.divider()
+            st.markdown(f"**Cart Total:** {total:.2f} USD")
+        else:
+            st.info("Your shopping cart is empty")
 
 for idx, message in enumerate(st.session_state.messages):
     with st.chat_message(message["role"]):

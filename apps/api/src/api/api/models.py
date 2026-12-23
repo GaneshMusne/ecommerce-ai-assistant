@@ -5,6 +5,8 @@ from typing import Optional, Union
 class RAGRequest(BaseModel):
     query: str = Field(..., description="The query to be used in RAG pip line")
     thread_id: str = Field(..., description=" The thread ID")
+    user_id: Optional[str] = Field(default=None, description="The user ID")
+    cart_id: Optional[str] = Field(default=None, description="The shopping cart ID")
 
 class RAGResponse(BaseModel):
     request_id : str = Field(..., description="The request id")

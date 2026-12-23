@@ -1,92 +1,150 @@
 from operator import add
+import os
+from typing import Annotated, Any, Dict, List
 
-from jinja2 import Template
-from langsmith import get_current_run_tree, traceable
-from langchain_core.messages import AIMessage, ToolMessage, HumanMessage
 import instructor
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langsmith import get_current_run_tree, traceable
+from openai import OpenAI
 from pydantic import BaseModel, Field
-from typing import Dict, Any, Annotated, List
 
 from api.agents.utils.prompt_management import prompt_template_config
 from api.agents.utils.utils import format_ai_message
 
-import os
-GEMINI_MODEL = os.getenv("GEMINI_MODEL_KEY", "google/gemini-3.5-flash-lite")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
-### QA Agent Models
+client = instructor.from_openai(
+    OpenAI(
+        api_key=os.getenv("GROQ_API_KEY"),
+        base_url="https://api.groq.com/openai/v1",
+    ),
+    mode=instructor.Mode.JSON,
+)
+
+
+### Shared State and Tool Call Models
+
 class AppendArgs(BaseModel):
     query: str = Field(
         description="The query to get the top k context for"
     )
     top_k: int = Field(
-        description="The number of context chunks to retrieve, works best with 5 or more"
+        default=5,
+        description="The number of context chunks to retrieve"
     )
-    item_list: list[str] | None = Field(
-        default=None,
-        description="Product IDs returned by get_formatted_item_context; required for review searches.",
+    item_list: List[str] = Field(
+        default_factory=list,
+        description="Product IDs to filter review search to; required for get_formatted_reviews_context"
     )
+
 
 class ToolCall(BaseModel):
     name: str
     arguments: AppendArgs
 
-class RAGUsedContext(BaseModel):
+
+class CartItem(BaseModel):
+    product_id: str = Field(description="Product ID (ASIN) to add to the shopping cart")
+    quantity: int = Field(description="Quantity of the product to add")
+
+
+class AddToCartArgs(BaseModel):
+    items: List[CartItem] = Field(description="List of items with product_id and quantity")
+    user_id: str = Field(description="The id of the user")
+    cart_id: str = Field(description="The id of the shopping cart")
+
+
+class RemoveFromCartArgs(BaseModel):
+    product_id: str = Field(description="Product identifier to remove")
+    user_id: str = Field(description="User identifier")
+    cart_id: str = Field(description="Cart identifier")
+
+
+class GetCartArgs(BaseModel):
+    user_id: str = Field(description="User identifier")
+    cart_id: str = Field(description="Cart identifier")
+
+
+class ShoppingCartToolCall(BaseModel):
+    name: str
+    arguments: AddToCartArgs | RemoveFromCartArgs | GetCartArgs
+
+
+class AgentUsedContext(BaseModel):
     id: str = Field(description="ID of the item used to answer the question")
     description: str = Field(description="Short description of the item used to answer the question")
 
-class AgentResponse(BaseModel):
-    answer: str
-    references: list[RAGUsedContext] = Field(description="List of items used to answer the question")
+
+class AgentProperties(BaseModel):
+    iteration: int = 0
+    available_tools: List[Dict[str, Any]] = []
+    tool_calls: List[ToolCall | ShoppingCartToolCall] = []
     final_answer: bool = False
-    tool_calls: List[ToolCall] = []
+
+
+class Delegation(BaseModel):
+    agent: str
+    task: str
+
+
+class CoordinatorProperties(BaseModel):
+    final_answer: bool = False
+    iteration: int = 0
+    plan: List[Delegation] = []
+    next_agent: str = ""
+
 
 class State(BaseModel):
     messages: Annotated[List[Any], add] = []
-    question_relevant: bool = False
+    user_intent: str = ""
     message: str = ""
-    iteration: int = 0
     answer: str = ""
-    available_tools: List[Dict[str, Any]] = []
-    tool_calls: List[ToolCall] = []
-    final_answer: bool = False
-    references: Annotated[List[RAGUsedContext], add] = []
+    references: Annotated[List[AgentUsedContext], add] = []
+    product_qna_agent: AgentProperties = AgentProperties()
+    shopping_cart_agent: AgentProperties = AgentProperties()
+    coordinator_agent: CoordinatorProperties = CoordinatorProperties()
+    user_id: str = ""
+    cart_id: str = ""
+    trace_id: str = ""
 
-## Intent Router Response Model
-class IntentRouterResponse(BaseModel):
-    question_relevant: bool
+
+### Agent Response Models
+
+class QnAAgentResponse(BaseModel):
+    answer: str
+    references: list[AgentUsedContext] = Field(description="List of items used to answer the question")
+    final_answer: bool = False
+    tool_calls: List[ToolCall] = []
+
+
+class ShoppingCartAgentResponse(BaseModel):
+    answer: str
+    final_answer: bool = False
+    tool_calls: List[ShoppingCartToolCall] = []
+
+
+class CoordinatorAgentResponse(BaseModel):
+    next_agent: str
+    plan: List[Delegation]
+    final_answer: bool
     answer: str
 
-## Agent Node
-@traceable(
-    name="agent_node",
-    run_type="llm",
-    metadata={"ls_provider": "gemini", "ls_model_name": "gemini-3.5-flash-lite"}
-)
-def agent_node(state) -> dict:
 
-    template = prompt_template_config("api/agents/prompts/qa_agent.yaml", "qa_agent")
+### Helpers
 
-    prompt = template.render(
-        available_tools=state.available_tools
-    )
-
-    messages = state.messages
-
+def _build_conversation(messages: List[Any]) -> List[Any]:
     conversation = []
-
     for msg in messages:
         if isinstance(msg, HumanMessage):
             conversation.append({
                 "role": "user",
                 "content": msg.content
             })
-
         elif isinstance(msg, AIMessage):
             conversation.append({
-                "role": "system",
-                "content": msg.content
+                "role": "assistant",
+                "content": msg.content or ""
             })
-
         elif isinstance(msg, ToolMessage):
             conversation.append({
                 "role": "user",
@@ -94,94 +152,156 @@ def agent_node(state) -> dict:
             })
         else:
             conversation.append(msg)
+    return conversation
 
-    client = instructor.from_provider(
-        GEMINI_MODEL,
-        mode=instructor.Mode.TOOLS
+
+def _record_usage_metadata(raw_response: Any) -> str:
+    current_run = get_current_run_tree()
+    if not current_run:
+        return ""
+
+    usage = getattr(raw_response, "usage", None)
+    if usage is not None:
+        current_run.metadata["usage_metadata"] = {
+            "input_tokens": usage.prompt_tokens,
+            "output_tokens": usage.completion_tokens,
+            "total_tokens": usage.total_tokens,
+        }
+    return str(getattr(current_run, "trace_id", current_run.id))
+
+
+### Product QA Agent
+
+@traceable(
+    name="product_qna_agent",
+    run_type="llm",
+    metadata={"ls_provider": "groq", "ls_model_name": GROQ_MODEL}
+)
+def product_qna_agent(state: State) -> dict:
+
+    template = prompt_template_config("api/agents/prompts/product_qna_agent.yaml", "product_qna_agent")
+
+    prompt = template.render(
+        available_tools=state.product_qna_agent.available_tools
     )
 
+    conversation = _build_conversation(state.messages)
+
     response, raw_response = client.create_with_completion(
+        model=GROQ_MODEL,
         messages=[
             {"role": "user", "content": prompt},
             *conversation
         ],
-        response_model=AgentResponse
+        response_model=QnAAgentResponse
     )
+
+    _record_usage_metadata(raw_response)
 
     ai_message = format_ai_message(response)
 
-    
     return {
         "messages": [ai_message],
-        "tool_calls": response.tool_calls,
-        "iteration": state.iteration + 1,
+        "product_qna_agent": {
+            "tool_calls": response.tool_calls,
+            "iteration": state.product_qna_agent.iteration + 1,
+            "final_answer": response.final_answer,
+            "available_tools": state.product_qna_agent.available_tools
+        },
         "answer": response.answer,
-        "final_answer": response.final_answer,
         "references": response.references
     }
 
-# Intent Router Agent Node
+
+### Shopping Cart Agent
 
 @traceable(
-    name="route_intent",
+    name="shopping_cart_agent",
     run_type="llm",
-    metadata={"ls_provider": "gemini", "ls_model_name": "gemini-3.5-flash-lite"}
+    metadata={"ls_provider": "groq", "ls_model_name": GROQ_MODEL}
 )
-def intent_router_node(state) -> dict:
+def shopping_cart_agent(state: State) -> dict:
 
-    template = prompt_template_config("api/agents/prompts/intent_router_agent.yaml", "intent_agent_router")
-    prompt = template.render()
-
-    messages = state.messages
-    conversation = []
-
-    for msg in messages:
-        if isinstance(msg, HumanMessage):
-            conversation.append({
-                "role": "user",
-                "content": msg.content
-            })
-
-        elif isinstance(msg, AIMessage):
-            conversation.append({
-                "role": "system",
-                "content": msg.content
-            })
-
-        elif isinstance(msg, ToolMessage):
-            conversation.append({
-                "role": "user",
-                "content": f"Tool result ({msg.name}): {msg.content}"
-            })
-        else:
-            conversation.append(msg)
-    
-    client = instructor.from_provider(
-        GEMINI_MODEL,
-        mode=instructor.Mode.TOOLS
+    template = prompt_template_config(
+        "api/agents/prompts/shopping_cart_agent.yaml",
+        "shopping_cart_agent"
     )
 
+    prompt = template.render(
+        available_tools=state.shopping_cart_agent.available_tools,
+        user_id=state.user_id,
+        cart_id=state.cart_id
+    )
+
+    conversation = _build_conversation(state.messages)
+
     response, raw_response = client.create_with_completion(
+        model=GROQ_MODEL,
         messages=[
             {"role": "user", "content": prompt},
             *conversation
         ],
-        response_model=IntentRouterResponse
+        response_model=ShoppingCartAgentResponse
     )
 
-    current_run = get_current_run_tree()
-    if current_run:
-        current_run.metadata["usage_metadata"] = {
-            "input_tokens": raw_response.usage_metadata.prompt_token_count,
-            "output_tokens": raw_response.usage_metadata.candidates_token_count,
-            "total_tokens": raw_response.usage_metadata.total_token_count,
-        }
-        trace_id = str(getattr(current_run, "trace_id", current_run.id))
-    else:
-        trace_id = ""
-    
+    _record_usage_metadata(raw_response)
+
+    ai_message = format_ai_message(response)
+
     return {
-        "question_relevant": response.question_relevant,
+        "messages": [ai_message],
+        "shopping_cart_agent": {
+            "tool_calls": response.tool_calls,
+            "iteration": state.shopping_cart_agent.iteration + 1,
+            "final_answer": response.final_answer,
+            "available_tools": state.shopping_cart_agent.available_tools
+        },
+        "answer": response.answer
+    }
+
+
+### Coordinator Agent
+
+@traceable(
+    name="coordinator_agent",
+    run_type="llm",
+    metadata={"ls_provider": "groq", "ls_model_name": GROQ_MODEL}
+)
+def coordinator_agent(state: State) -> dict:
+
+    template = prompt_template_config(
+        "api/agents/prompts/coordinator_agent.yaml",
+        "coordinator_agent"
+    )
+
+    prompt = template.render()
+
+    conversation = _build_conversation(state.messages)
+
+    response, raw_response = client.create_with_completion(
+        model=GROQ_MODEL,
+        messages=[
+            {"role": "user", "content": prompt},
+            *conversation
+        ],
+        response_model=CoordinatorAgentResponse
+    )
+
+    trace_id = _record_usage_metadata(raw_response)
+
+    if response.final_answer:
+        ai_message = [AIMessage(content=response.answer)]
+    else:
+        ai_message = []
+
+    return {
+        "messages": ai_message,
+        "coordinator_agent": {
+            "final_answer": response.final_answer,
+            "iteration": state.coordinator_agent.iteration + 1,
+            "plan": response.plan,
+            "next_agent": response.next_agent
+        },
         "answer": response.answer,
         "trace_id": trace_id
     }
