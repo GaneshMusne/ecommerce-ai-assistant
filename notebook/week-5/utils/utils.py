@@ -15,7 +15,11 @@ def format_ai_message(response):
             tool_calls.append({
                 "id": f"call_{i}",
                 "name": tc.name,
-                "args": tc.arguments.model_dump()
+                "args": (
+                    tc.arguments
+                    if isinstance(tc.arguments, dict)
+                    else tc.arguments.model_dump(exclude_defaults=True)
+                )
             })
 
         ai_message = AIMessage(
@@ -158,7 +162,8 @@ def get_tool_descriptions(function_list):
     """Extract tool descriptions from the function list"""
     descriptions = []
 
-    for function in function_list:
+    for tool in function_list:
+        function = getattr(tool, "func", tool)
         function_string = inspect.getsource(function)
         result = parse_function_definition(function_string)
 
