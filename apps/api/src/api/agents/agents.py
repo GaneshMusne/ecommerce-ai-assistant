@@ -6,17 +6,18 @@ import instructor
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langsmith import get_current_run_tree, traceable
 from openai import OpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from api.agents.utils.prompt_management import prompt_template_config
 from api.agents.utils.utils import format_ai_message
 
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+MODEL = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl:free")
+PROVIDER = "openrouter"
 
 client = instructor.from_openai(
     OpenAI(
-        api_key=os.getenv("GROQ_API_KEY"),
-        base_url="https://api.groq.com/openai/v1",
+        api_key=os.getenv("OPENROUTER_API_KEY"),
+        base_url="https://openrouter.ai/api/v1",
     ),
     mode=instructor.Mode.JSON,
 )
@@ -29,7 +30,7 @@ class AppendArgs(BaseModel):
         description="The query to get the top k context for"
     )
     top_k: int = Field(
-        default=5,
+        default=10,
         description="The number of context chunks to retrieve"
     )
     item_list: List[str] = Field(
@@ -70,6 +71,25 @@ class ShoppingCartToolCall(BaseModel):
     arguments: AddToCartArgs | RemoveFromCartArgs | GetCartArgs
 
 
+class CheckAvailabilityArgs(BaseModel):
+    items: List[CartItem] = Field(description="List of items with product_id and quantity")
+
+
+class ReservationItem(BaseModel):
+    warehouse_id: str = Field(description="Warehouse identifier")
+    product_id: str = Field(description="Product ID (ASIN) to reserve")
+    quantity: int = Field(description="Quantity to reserve")
+
+
+class ReserveItemsArgs(BaseModel):
+    reservations: List[ReservationItem] = Field(description="List of warehouse reservations")
+
+
+class WarehouseToolCall(BaseModel):
+    name: str
+    arguments: CheckAvailabilityArgs | ReserveItemsArgs
+
+
 class AgentUsedContext(BaseModel):
     id: str = Field(description="ID of the item used to answer the question")
     description: str = Field(description="Short description of the item used to answer the question")
@@ -78,7 +98,7 @@ class AgentUsedContext(BaseModel):
 class AgentProperties(BaseModel):
     iteration: int = 0
     available_tools: List[Dict[str, Any]] = []
-    tool_calls: List[ToolCall | ShoppingCartToolCall] = []
+    tool_calls: List[ToolCall | ShoppingCartToolCall | WarehouseToolCall] = []
     final_answer: bool = False
 
 
@@ -102,6 +122,7 @@ class State(BaseModel):
     references: Annotated[List[AgentUsedContext], add] = []
     product_qna_agent: AgentProperties = AgentProperties()
     shopping_cart_agent: AgentProperties = AgentProperties()
+    warehouse_manager_agent: AgentProperties = AgentProperties()
     coordinator_agent: CoordinatorProperties = CoordinatorProperties()
     user_id: str = ""
     cart_id: str = ""
@@ -123,11 +144,32 @@ class ShoppingCartAgentResponse(BaseModel):
     tool_calls: List[ShoppingCartToolCall] = []
 
 
+class WarehouseManagerAgentResponse(BaseModel):
+    answer: str
+    final_answer: bool = False
+    tool_calls: List[WarehouseToolCall] = []
+
+
 class CoordinatorAgentResponse(BaseModel):
     next_agent: str
     plan: List[Delegation]
-    final_answer: bool
-    answer: str
+    final_answer: bool = False
+    answer: str = ""
+
+    @model_validator(mode="after")
+    def validate_routing(self):
+        if not self.final_answer and self.next_agent not in (
+            "product_qna_agent",
+            "shopping_cart_agent",
+            "warehouse_manager_agent",
+        ):
+            raise ValueError(
+                "When final_answer is false, next_agent must be one of: "
+                "product_qna_agent, shopping_cart_agent, warehouse_manager_agent."
+            )
+        if self.final_answer and self.next_agent != "":
+            raise ValueError("When final_answer is true, next_agent must be empty string ''.")
+        return self
 
 
 ### Helpers
@@ -175,7 +217,7 @@ def _record_usage_metadata(raw_response: Any) -> str:
 @traceable(
     name="product_qna_agent",
     run_type="llm",
-    metadata={"ls_provider": "groq", "ls_model_name": GROQ_MODEL}
+    metadata={"ls_provider": PROVIDER, "ls_model_name": MODEL}
 )
 def product_qna_agent(state: State) -> dict:
 
@@ -188,7 +230,7 @@ def product_qna_agent(state: State) -> dict:
     conversation = _build_conversation(state.messages)
 
     response, raw_response = client.create_with_completion(
-        model=GROQ_MODEL,
+        model=MODEL,
         messages=[
             {"role": "user", "content": prompt},
             *conversation
@@ -218,7 +260,7 @@ def product_qna_agent(state: State) -> dict:
 @traceable(
     name="shopping_cart_agent",
     run_type="llm",
-    metadata={"ls_provider": "groq", "ls_model_name": GROQ_MODEL}
+    metadata={"ls_provider": PROVIDER, "ls_model_name": MODEL}
 )
 def shopping_cart_agent(state: State) -> dict:
 
@@ -236,7 +278,7 @@ def shopping_cart_agent(state: State) -> dict:
     conversation = _build_conversation(state.messages)
 
     response, raw_response = client.create_with_completion(
-        model=GROQ_MODEL,
+        model=MODEL,
         messages=[
             {"role": "user", "content": prompt},
             *conversation
@@ -260,12 +302,59 @@ def shopping_cart_agent(state: State) -> dict:
     }
 
 
+### Warehouse Manager Agent
+
+@traceable(
+    name="warehouse_manager_agent",
+    run_type="llm",
+    metadata={"ls_provider": PROVIDER, "ls_model_name": MODEL}
+)
+def warehouse_manager_agent(state: State) -> dict:
+
+    template = prompt_template_config(
+        "api/agents/prompts/warehouse_manager_agent.yaml",
+        "warehouse_manager_agent"
+    )
+
+    prompt = template.render(
+        available_tools=state.warehouse_manager_agent.available_tools,
+        user_id=state.user_id,
+        cart_id=state.cart_id
+    )
+
+    conversation = _build_conversation(state.messages)
+
+    response, raw_response = client.create_with_completion(
+        model=MODEL,
+        messages=[
+            {"role": "user", "content": prompt},
+            *conversation
+        ],
+        response_model=WarehouseManagerAgentResponse
+    )
+
+    _record_usage_metadata(raw_response)
+
+    ai_message = format_ai_message(response)
+
+    return {
+        "messages": [ai_message],
+        "warehouse_manager_agent": {
+            "tool_calls": response.tool_calls,
+            "iteration": state.warehouse_manager_agent.iteration + 1,
+            "final_answer": response.final_answer,
+            "available_tools": state.warehouse_manager_agent.available_tools
+        },
+        "answer": response.answer
+    }
+
+
 ### Coordinator Agent
 
 @traceable(
     name="coordinator_agent",
     run_type="llm",
-    metadata={"ls_provider": "groq", "ls_model_name": GROQ_MODEL}
+    metadata={"ls_provider": PROVIDER, "ls_model_name": MODEL}
 )
 def coordinator_agent(state: State) -> dict:
 
@@ -279,7 +368,7 @@ def coordinator_agent(state: State) -> dict:
     conversation = _build_conversation(state.messages)
 
     response, raw_response = client.create_with_completion(
-        model=GROQ_MODEL,
+        model=MODEL,
         messages=[
             {"role": "user", "content": prompt},
             *conversation

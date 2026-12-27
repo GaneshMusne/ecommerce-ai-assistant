@@ -13,13 +13,16 @@ from api.agents.agents import (
     coordinator_agent,
     product_qna_agent,
     shopping_cart_agent,
+    warehouse_manager_agent,
 )
 from api.agents.tools import (
     add_to_shopping_cart,
+    check_warehouse_availability,
     get_formatted_item_context,
     get_formatted_reviews_context,
     get_shopping_cart,
     remove_from_cart,
+    reserve_warehouse_items,
 )
 from api.agents.utils.utils import get_tool_descriptions
 
@@ -54,15 +57,28 @@ def shopping_cart_agent_tool_router(state: State) -> str:
         return "end"
 
 
+def warehouse_manager_agent_tool_router(state: State) -> str:
+    if state.warehouse_manager_agent.iteration > 2:
+        return "end"
+    elif len(state.warehouse_manager_agent.tool_calls) > 0:
+        return "tools"
+    elif state.warehouse_manager_agent.final_answer:
+        return "end"
+    else:
+        return "end"
+
+
 def coordinator_agent_edge(state: State) -> str:
     if state.coordinator_agent.final_answer:
         return "end"
-    elif state.coordinator_agent.iteration > 4:
+    elif state.coordinator_agent.iteration > 6:
         return "end"
     elif state.coordinator_agent.next_agent == "product_qna_agent":
         return "product_qna_agent"
     elif state.coordinator_agent.next_agent == "shopping_cart_agent":
         return "shopping_cart_agent"
+    elif state.coordinator_agent.next_agent == "warehouse_manager_agent":
+        return "warehouse_manager_agent"
     else:
         return "end"
 
@@ -79,12 +95,18 @@ shopping_cart_agent_tools = [add_to_shopping_cart, remove_from_cart, get_shoppin
 shopping_cart_agent_tool_node = ToolNode(shopping_cart_agent_tools)
 shopping_cart_agent_tool_descriptions = get_tool_descriptions(shopping_cart_agent_tools)
 
+warehouse_manager_agent_tools = [reserve_warehouse_items, check_warehouse_availability]
+warehouse_manager_agent_tool_node = ToolNode(warehouse_manager_agent_tools)
+warehouse_manager_agent_tool_descriptions = get_tool_descriptions(warehouse_manager_agent_tools)
+
 workflow.add_node("product_qna_agent", product_qna_agent)
 workflow.add_node("shopping_cart_agent", shopping_cart_agent)
+workflow.add_node("warehouse_manager_agent", warehouse_manager_agent)
 workflow.add_node("coordinator_agent", coordinator_agent)
 
 workflow.add_node("product_qna_agent_tool_node", product_qna_agent_tool_node)
 workflow.add_node("shopping_cart_agent_tool_node", shopping_cart_agent_tool_node)
+workflow.add_node("warehouse_manager_agent_tool_node", warehouse_manager_agent_tool_node)
 
 workflow.add_edge(START, "coordinator_agent")
 
@@ -94,6 +116,7 @@ workflow.add_conditional_edges(
     {
         "product_qna_agent": "product_qna_agent",
         "shopping_cart_agent": "shopping_cart_agent",
+        "warehouse_manager_agent": "warehouse_manager_agent",
         "end": END,
     },
 )
@@ -116,8 +139,18 @@ workflow.add_conditional_edges(
     },
 )
 
+workflow.add_conditional_edges(
+    "warehouse_manager_agent",
+    warehouse_manager_agent_tool_router,
+    {
+        "tools": "warehouse_manager_agent_tool_node",
+        "end": "coordinator_agent",
+    },
+)
+
 workflow.add_edge("product_qna_agent_tool_node", "product_qna_agent")
 workflow.add_edge("shopping_cart_agent_tool_node", "shopping_cart_agent")
+workflow.add_edge("warehouse_manager_agent_tool_node", "warehouse_manager_agent")
 
 
 def _build_initial_state(question: str, user_id: str, cart_id: str) -> dict:
@@ -141,6 +174,12 @@ def _build_initial_state(question: str, user_id: str, cart_id: str) -> dict:
             "final_answer": False,
             "tool_calls": [],
             "available_tools": shopping_cart_agent_tool_descriptions,
+        },
+        "warehouse_manager_agent": {
+            "iteration": 0,
+            "final_answer": False,
+            "tool_calls": [],
+            "available_tools": warehouse_manager_agent_tool_descriptions,
         },
         "user_id": user_id,
         "cart_id": cart_id,
@@ -248,6 +287,10 @@ def agent_stream_wrapper(
             return "Removing item from your shopping cart..."
         elif name == "get_shopping_cart":
             return "Checking your shopping cart..."
+        elif name == "check_warehouse_availability":
+            return "Checking warehouse availability..."
+        elif name == "reserve_warehouse_items":
+            return "Reserving items in the warehouse..."
         return ""
 
     def _process_graph_event(chunk):
@@ -263,7 +306,13 @@ def agent_stream_wrapper(
             return "Searching product information..."
         elif node_name == "shopping_cart_agent":
             return "Managing your shopping cart..."
-        elif node_name in ("product_qna_agent_tool_node", "shopping_cart_agent_tool_node"):
+        elif node_name == "warehouse_manager_agent":
+            return "Checking warehouse inventory..."
+        elif node_name in (
+            "product_qna_agent_tool_node",
+            "shopping_cart_agent_tool_node",
+            "warehouse_manager_agent_tool_node",
+        ):
             messages = payload.get("input", {}).messages
             if not messages or not getattr(messages[-1], "tool_calls", None):
                 return False

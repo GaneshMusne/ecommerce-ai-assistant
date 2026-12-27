@@ -20,6 +20,7 @@ prompts:
 
     - product_qna_agent: The user is asking a question about a product. This can be a question about available products, their specifications, user reviews etc.
     - shopping_cart_agent: The user is asking to add or remove items from the shopping cart or questions about the current shopping cart.
+    - warehouse_manager_agent: The user is asking to reserve items from the warehouse or about availability of the items in warehouse.
 
     CRITICAL RULES:
     - If next_agent is "", final_answer MUST be false
@@ -42,3 +43,4 @@ prompts:
     - The final answer to the user should be a comprehensive answer that explains the actions that were performed to answer the user's query.
     - Never set final_answer to true if the plan is not complete.
     - You should output the next_agent field as well as the plan field.
+    - Do not show internal record field names like `parent_asin` in the customer-facing answer.
