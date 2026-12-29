@@ -176,7 +176,7 @@ if prompt := st.chat_input("Hello! How can I assist you today?"):
         message_placeholder = st.empty()
         stream = api_call_stream(
             "post",
-            f"{config.API_URL.rstrip('/')}/rag/",
+            f"{config.API_URL.rstrip('/')}/agent/",
             json={
                 "query": prompt,
                 "thread_id": thread_id,

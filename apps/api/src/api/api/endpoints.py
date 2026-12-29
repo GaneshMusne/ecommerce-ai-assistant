@@ -16,12 +16,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-rag_router = APIRouter()
+agent_router = APIRouter()
 feedback_router = APIRouter()
 cart_router = APIRouter()
 
 
-@rag_router.post("/")
+@agent_router.post("/")
 def chat(
     request: Request,
     payload: RAGRequest
@@ -77,6 +77,6 @@ def send_feedback(
     )
 
 api_router = APIRouter();
-api_router.include_router(rag_router, prefix="/rag", tags=["rag"])
+api_router.include_router(agent_router, prefix="/agent", tags=["agent"])
 api_router.include_router(feedback_router, prefix="/submit_feedback", tags=["feedback"])
 api_router.include_router(cart_router, prefix="/cart", tags=["cart"])
