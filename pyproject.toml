@@ -43,6 +43,7 @@ dev = [
     "langgraph>=1.2.14",
     "langgraph-checkpoint-postgres>=3.2.1",
     "langsmith>=0.14.4",
+    "litellm>=1.108.36",
     "matplotlib>=3.11.2",
     "psycopg-binary>=3.3.10",
     "psycopg2-binary>=2.9.13",
