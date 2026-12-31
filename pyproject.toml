@@ -38,6 +38,7 @@ explicit = true
 
 [dependency-groups]
 dev = [
+    "a2a-sdk[http-server]>=1.4.1",
     "cohere>=7.3.1",
     "google-adk>=2.17.1",
     "langchain-community<0.4.2",
